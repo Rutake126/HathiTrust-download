@@ -16,7 +16,7 @@ if not exist "%PY%" (
     echo.
     echo Please create the packaging environment first:
     echo   C:\Users\HP\AppData\Local\Programs\Python\Python310\python.exe -m venv .pack-venv
-    echo   .pack-venv\Scripts\python.exe -m pip install --upgrade pip pyinstaller customtkinter DrissionPage
+    echo   .pack-venv\Scripts\python.exe -m pip install --upgrade pip pyinstaller customtkinter DrissionPage img2pdf Pillow
     echo.
     pause
     exit /b 1
@@ -38,6 +38,7 @@ if not errorlevel 1 (
     --name "%OUT_NAME%" ^
     --add-data "%VENV%\Lib\site-packages\customtkinter;customtkinter" ^
     --hidden-import DrissionPage ^
+    --hidden-import img2pdf ^
     --exclude-module pytest ^
     --exclude-module unittest ^
     --exclude-module doctest ^

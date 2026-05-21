@@ -59,6 +59,7 @@ COLORS = {
     "card": "#FFFFFF",
     "accent": "#007AFF",
     "accent_hover": "#0056CC",
+    "accent_light": "#E8F1FF",
     "success": "#34C759",
     "warning": "#FF9500",
     "error": "#E8291E",
@@ -70,6 +71,280 @@ COLORS = {
     "log_bg": "#1E1E1E",
     "log_text": "#D4D4D4",
 }
+
+
+# ============================================================
+# 自定义下拉菜单 (Material Design 3 风格)
+# ============================================================
+
+class StyledDropdown(ctk.CTkFrame):
+    """
+    白底 + 细灰边 + 大圆角的下拉菜单。
+    展开时浮层显示候选项，选中项用淡蓝底 + 蓝色文字高亮。
+    箭头在右侧：未展开为 ▼，展开为 ▲；带轻量高度展开动画。
+    """
+
+    _ITEM_H = 28      # 每项高度（与触发器高度一致）
+    _PAD_Y = 0        # 浮层上下内边距
+    _ANIM_STEP_MS = 12  # 动画步长 ms
+    _ANIM_STEPS = 6   # 动画步数
+
+    def __init__(self, master, values, variable: ctk.StringVar,
+                 width: int = 110, height: int = 30,
+                 command=None, justify: str = "center", **kwargs):  # 1. 增加 justify 参数，默认居中
+        super().__init__(
+            master,
+            width=width, height=height,
+            corner_radius=6,
+            fg_color=COLORS["input_bg"],
+            border_color=COLORS["border"],
+            border_width=1,
+            **kwargs,
+        )
+        self.pack_propagate(False)
+
+        self._values = list(values)
+        self._variable = variable
+        self._command = command
+        self._width = width        # 保存逻辑宽度，用于浮层定位
+        self._popup = None
+        self._is_open = False
+        self._suppress_until = 0.0
+        self._justify = justify  # 保存对齐方式
+
+        # 内部布局：透明容器，留出边框和圆角空间
+        inner = ctk.CTkFrame(self, fg_color="transparent")
+        inner.pack(fill="both", expand=True, padx=4, pady=3)
+
+        # 箭头容器：放在最右侧，并给右边距留出 4px，确保箭头不贴边
+        ARROW_W = 14
+        arrow_holder = ctk.CTkFrame(inner, fg_color="transparent", width=ARROW_W)
+        arrow_holder.pack(side="right", fill="y", padx=(0, 4))
+        arrow_holder.pack_propagate(False)
+
+        # 箭头：Canvas 手画
+        self._arrow_canvas = ctk.CTkCanvas(
+            arrow_holder,
+            width=ARROW_W, height=14,
+            bg=COLORS["input_bg"], highlightthickness=0, bd=0,
+        )
+        self._arrow_canvas.place(relx=0.5, rely=0.5, anchor="center")
+        self._draw_chevron(direction="down")
+
+        # 值文字：完美居中或靠右
+        # 如果是居中(center)，通过 padx=(18, 0) 来抵消右侧箭头占用的空间，实现视觉上的绝对居中
+        text_padx = (18, 0) if justify == "center" else (6, 0)
+        self._value_label = ctk.CTkLabel(
+            inner, text=variable.get(),
+            text_color=COLORS["text_primary"],
+            font=ctk.CTkFont(size=12),  # 改为 12 码，与 CTkEntry 的字体大小完全一致
+            anchor="center" if justify == "center" else "e",
+        )
+        self._value_label.pack(side="left", fill="both", expand=True, padx=text_padx)
+
+        # 整个区域（含箭头）都可点击
+        for w in (self, inner, arrow_holder, self._value_label, self._arrow_canvas):
+            w.bind("<Button-1>", self._on_click)
+            w.bind("<Enter>", self._on_enter)
+            w.bind("<Leave>", self._on_leave)
+            try:
+                w.configure(cursor="hand2")
+            except Exception:
+                pass
+
+        variable.trace_add("write", self._on_var_changed)
+
+    # ------------------------------------------------------------
+    # 鼠标交互
+    # ------------------------------------------------------------
+
+    def _on_enter(self, _event=None):
+        if not self._is_open:
+            self.configure(fg_color=COLORS["border"])
+            self._arrow_canvas.configure(bg=COLORS["border"])
+
+    def _on_leave(self, _event=None):
+        if not self._is_open:
+            self.configure(fg_color=COLORS["input_bg"])
+            self._arrow_canvas.configure(bg=COLORS["input_bg"])
+
+    def _on_click(self, _event=None):
+        if time.time() < self._suppress_until:
+            return
+        if self._is_open:
+            self._close_popup()
+        else:
+            self._open_popup()
+
+    def _on_var_changed(self, *_args):
+        self._value_label.configure(text=self._variable.get())
+
+    def _draw_chevron(self, direction: str = "down"):
+        """在 Canvas 上手绘雪佛龙箭头，确保大小与值文字（字号 11）协调。"""
+        c = self._arrow_canvas
+        c.delete("all")
+        # canvas 尺寸为 18x14，雪佛龙跨 10x5
+        cx = 9   # 中心 x
+        if direction == "down":
+            # 像 a.html: 从左上 -> 中下 -> 右上
+            c.create_line(cx - 4, 5, cx, 9, cx + 4, 5,
+                          fill=COLORS["text_secondary"],
+                          width=2, capstyle="round", joinstyle="round")
+        else:  # up
+            c.create_line(cx - 4, 9, cx, 5, cx + 4, 9,
+                          fill=COLORS["text_secondary"],
+                          width=2, capstyle="round", joinstyle="round")
+
+    # ------------------------------------------------------------
+    # 浮层
+    # ------------------------------------------------------------
+
+    def _open_popup(self):
+        self.update_idletasks()
+        x = self.winfo_rootx()
+        y = self.winfo_rooty() + self.winfo_height() + 4
+        # 使用构造时指定的逻辑宽度，避免 DPI 缩放导致浮层变宽
+        w = self._width
+        target_h = len(self._values) * self._ITEM_H + self._PAD_Y * 2
+
+        self._popup = ctk.CTkToplevel(self)
+        self._popup.overrideredirect(True)
+        # transient 绑定主窗口，让浮层不会跑到其他程序上面
+        self._popup.transient(self.winfo_toplevel())
+        # 锁定几何，防止子组件撑大
+        self._popup.geometry(f"{w}x1+{x}+{y}")
+        self._popup.configure(fg_color=COLORS["card"])
+        self._popup.pack_propagate(False)
+
+        # 主窗口失焦时自动关闭浮层
+        self._focus_out_id = self.winfo_toplevel().bind(
+            "<FocusOut>", lambda _e: self._close_popup_safe(), add="+"
+        )
+
+        container = ctk.CTkFrame(
+            self._popup,
+            fg_color=COLORS["card"],
+            border_color=COLORS["border"],
+            border_width=1,
+            corner_radius=6,
+        )
+        container.pack(fill="both", expand=True, padx=0, pady=0)
+        container.pack_propagate(False)
+
+        current = self._variable.get()
+        for val in self._values:
+            is_selected = (val == current)
+            item = ctk.CTkButton(
+                container,
+                text=val,
+                anchor="center",
+                width=1,
+                height=self._ITEM_H,
+                corner_radius=6,
+                fg_color=COLORS["accent_light"] if is_selected else COLORS["card"],
+                hover_color=COLORS["input_bg"] if not is_selected else COLORS["accent_light"],
+                text_color=COLORS["accent"] if is_selected else COLORS["text_primary"],
+                font=ctk.CTkFont(size=11, weight="bold" if is_selected else "normal"),
+                command=lambda v=val: self._select(v),
+            )
+            item.pack(fill="x", padx=2, pady=1)
+
+        self._is_open = True
+        self._draw_chevron(direction="up")
+        self.configure(fg_color=COLORS["input_bg"])  # hover 还原
+        self._arrow_canvas.configure(bg=COLORS["input_bg"])
+
+        # 点击外部关闭：监听全局点击
+        self._global_click_id = self.winfo_toplevel().bind(
+            "<Button-1>", self._on_global_click, add="+"
+        )
+
+        # 高度动画
+        self._animate_to(w, x, y, target_h, current_h=1)
+
+    def _animate_to(self, w, x, y, target_h, current_h):
+        if self._popup is None or not self._popup.winfo_exists():
+            return
+        if current_h >= target_h:
+            self._popup.geometry(f"{w}x{target_h}+{x}+{y}")
+            return
+        step = max(1, (target_h - 1) // self._ANIM_STEPS)
+        new_h = min(current_h + step, target_h)
+        self._popup.geometry(f"{w}x{new_h}+{x}+{y}")
+        self.after(self._ANIM_STEP_MS,
+                   lambda: self._animate_to(w, x, y, target_h, new_h))
+
+    def _on_global_click(self, event):
+        # 命中触发器：交由触发器自身的点击处理（不在这里关闭），
+        # 同时设置抑制窗口防止"关闭后又被打开"。
+        if self._popup is None or not self._popup.winfo_exists():
+            return
+        # 命中浮层内部：忽略
+        try:
+            popup_x = self._popup.winfo_rootx()
+            popup_y = self._popup.winfo_rooty()
+            popup_w = self._popup.winfo_width()
+            popup_h = self._popup.winfo_height()
+            if (popup_x <= event.x_root < popup_x + popup_w and
+                    popup_y <= event.y_root < popup_y + popup_h):
+                return
+        except Exception:
+            pass
+        # 命中触发器：先抑制再关闭，避免触发器的 Button-1 再次开启
+        try:
+            t_x = self.winfo_rootx()
+            t_y = self.winfo_rooty()
+            t_w = self.winfo_width()
+            t_h = self.winfo_height()
+            if (t_x <= event.x_root < t_x + t_w and
+                    t_y <= event.y_root < t_y + t_h):
+                self._suppress_until = time.time() + 0.25
+        except Exception:
+            pass
+        self._close_popup()
+
+    def _close_popup(self):
+        if self._popup is not None and self._popup.winfo_exists():
+            self._popup.destroy()
+        self._popup = None
+        self._is_open = False
+        self._draw_chevron(direction="down")
+        # 解绑全局点击监听
+        if hasattr(self, "_global_click_id") and self._global_click_id:
+            try:
+                self.winfo_toplevel().unbind("<Button-1>", self._global_click_id)
+            except Exception:
+                pass
+            self._global_click_id = None
+        # 解绑失焦监听
+        if hasattr(self, "_focus_out_id") and self._focus_out_id:
+            try:
+                self.winfo_toplevel().unbind("<FocusOut>", self._focus_out_id)
+            except Exception:
+                pass
+            self._focus_out_id = None
+
+    def _close_popup_safe(self):
+        """延迟关闭，避免在焦点切换到浮层自身子控件时误关"""
+        if self._is_open:
+            self.after(100, self._close_popup_check)
+
+    def _close_popup_check(self):
+        """检查焦点是否真正离开了应用，是则关闭"""
+        if not self._is_open:
+            return
+        try:
+            focus = self.focus_get()
+            if focus is None:
+                self._close_popup()
+        except Exception:
+            self._close_popup()
+
+    def _select(self, value: str):
+        self._variable.set(value)
+        if self._command is not None:
+            self._command(value)
+        self._close_popup()
 
 
 # ============================================================
@@ -141,7 +416,6 @@ class HathiTrustApp(ctk.CTk):
         # 链接输入
         self._build_url_section(left)
 
-
         # 下载设置
         self._build_download_settings(left)
 
@@ -157,36 +431,39 @@ class HathiTrustApp(ctk.CTk):
         self._url_var = ctk.StringVar()
         self._url_var.trace_add("write", self._on_url_changed)
 
+        # 输入框 + 解析按钮同一行
+        url_row = ctk.CTkFrame(card, fg_color="transparent")
+        url_row.pack(fill="x")
+
         self.url_entry = ctk.CTkEntry(
-            card,
+            url_row,
             textvariable=self._url_var,
             placeholder_text="粘贴链接或输入 Book ID",
-            height=34, corner_radius=7,
+            height=32, corner_radius=6,
             fg_color=COLORS["input_bg"],
             border_color=COLORS["border"], border_width=1,
             font=ctk.CTkFont(size=12)
         )
-        self.url_entry.pack(fill="x", pady=(0, 6))
+        self.url_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
+
+        ctk.CTkButton(
+            url_row, text="解析", width=52, height=32,
+            corner_radius=6, font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color=COLORS["accent"], hover_color=COLORS["accent_hover"],
+            command=self._parse_url
+        ).pack(side="right")
 
         # 右键菜单：复制、粘贴、剪切
         self._add_context_menu(self.url_entry)
 
-        row = ctk.CTkFrame(card, fg_color="transparent")
-        row.pack(fill="x")
-
+        # 解析状态标签（紧凑，仅成功时显示）
         self.book_id_label = ctk.CTkLabel(
-            row, text="未解析",
-            font=ctk.CTkFont(size=11),
-            text_color=COLORS["text_secondary"]
+            card, text="",
+            font=ctk.CTkFont(size=10),
+            text_color=COLORS["text_secondary"],
+            height=14
         )
-        self.book_id_label.pack(side="left")
-
-        ctk.CTkButton(
-            row, text="解析", width=52, height=26,
-            corner_radius=6, font=ctk.CTkFont(size=11, weight="bold"),
-            fg_color=COLORS["accent"], hover_color=COLORS["accent_hover"],
-            command=self._parse_url
-        ).pack(side="right")
+        self.book_id_label.pack(anchor="w", pady=(2, 0))
 
     def _build_download_settings(self, parent):
         card = self._card(parent, "下载设置")
@@ -217,25 +494,38 @@ class HathiTrustApp(ctk.CTk):
         )
         self.start_entry.pack(side="right")
 
-        # PPI 质量
-        row2 = ctk.CTkFrame(card, fg_color="transparent")
-        row2.pack(fill="x", pady=(0, 6))
+        # 保存格式（放在 PPI 前面，因为选 PDF 时会禁用 PPI）
+        row_fmt = ctk.CTkFrame(card, fg_color="transparent")
+        row_fmt.pack(fill="x", pady=(0, 6))
 
-        ctk.CTkLabel(row2, text="下载质量 (PPI)", font=ctk.CTkFont(size=12, weight="bold"),
+        ctk.CTkLabel(row_fmt, text="保存格式", font=ctk.CTkFont(size=12, weight="bold"),
                      text_color=COLORS["text_primary"]).pack(side="left")
 
+        self.format_var = ctk.StringVar(value="JPG")
+        self.format_var.trace_add("write", self._on_format_changed)
+        StyledDropdown(
+            row_fmt, values=["JPG", "PNG", "PDF"],
+            variable=self.format_var,
+            width=80, height=28,
+            justify="center"
+        ).pack(side="right")
+
+        # PPI 质量
+        self.ppi_row = ctk.CTkFrame(card, fg_color="transparent")
+        self.ppi_row.pack(fill="x", pady=(0, 6))
+
+        self.ppi_label = ctk.CTkLabel(self.ppi_row, text="下载质量 (PPI)", font=ctk.CTkFont(size=12, weight="bold"),
+                     text_color=COLORS["text_primary"])
+        self.ppi_label.pack(side="left")
+
         self.quality_var = ctk.StringVar(value="300")
-        quality_seg = ctk.CTkSegmentedButton(
-            row2, values=["300", "600"],
+        self.ppi_dropdown = StyledDropdown(
+            self.ppi_row, values=["300", "600"],
             variable=self.quality_var,
-            font=ctk.CTkFont(size=11),
-            fg_color=COLORS["input_bg"],
-            selected_color=COLORS["accent"],
-            selected_hover_color=COLORS["accent_hover"],
-            unselected_color=COLORS["input_bg"],
-            corner_radius=6, height=28, width=110
+            width=72, height=28,
+            justify="center"
         )
-        quality_seg.pack(side="right")
+        self.ppi_dropdown.pack(side="right")
 
         # 下载间隔
         row4 = ctk.CTkFrame(card, fg_color="transparent")
@@ -280,30 +570,34 @@ class HathiTrustApp(ctk.CTk):
 
         # 保存目录
         row3 = ctk.CTkFrame(card, fg_color="transparent")
-        row3.pack(fill="x", pady=(0, 4))
+        row3.pack(fill="x", pady=(0, 2))
 
         ctk.CTkLabel(row3, text="保存目录", font=ctk.CTkFont(size=12, weight="bold"),
                      text_color=COLORS["text_primary"]).pack(side="left")
 
-        ctk.CTkButton(
-            row3, text="📁", width=28, height=24,
-            corner_radius=5, fg_color=COLORS["input_bg"],
-            hover_color=COLORS["border"],
-            text_color=COLORS["text_primary"],
-            font=ctk.CTkFont(size=12),
-            command=self._browse_folder
-        ).pack(side="right")
+        # 目录输入框 + 文件夹图标在同一行
+        dir_row = ctk.CTkFrame(card, fg_color="transparent")
+        dir_row.pack(fill="x")
 
         self.save_dir_var = ctk.StringVar(value="")
         self.save_dir_entry = ctk.CTkEntry(
-            card, textvariable=self.save_dir_var,
+            dir_row, textvariable=self.save_dir_var,
             placeholder_text="点击 📁 选择保存目录",
             height=28, corner_radius=6,
             fg_color=COLORS["input_bg"],
             border_color=COLORS["border"], border_width=1,
             font=ctk.CTkFont(size=11)
         )
-        self.save_dir_entry.pack(fill="x")
+        self.save_dir_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+        ctk.CTkButton(
+            dir_row, text="📁", width=28, height=28,
+            corner_radius=5, fg_color=COLORS["input_bg"],
+            hover_color=COLORS["border"],
+            text_color=COLORS["text_primary"],
+            font=ctk.CTkFont(size=12),
+            command=self._browse_folder
+        ).pack(side="right")
 
     def _build_proxy_section(self, parent):
         card = self._card(parent, "代理")
@@ -338,7 +632,7 @@ class HathiTrustApp(ctk.CTk):
 
     def _build_buttons(self, parent):
         frame = ctk.CTkFrame(parent, fg_color="transparent")
-        frame.pack(fill="x", pady=(6, 0))
+        frame.pack(fill="x", pady=(4, 0))
 
         # 开始 + 暂停 + 重置 并排
         btn_row = ctk.CTkFrame(frame, fg_color="transparent")
@@ -475,7 +769,7 @@ class HathiTrustApp(ctk.CTk):
     def _card(self, parent, title: str) -> ctk.CTkFrame:
         card = ctk.CTkFrame(
             parent, fg_color=COLORS["card"],
-            corner_radius=10, border_width=1,
+            corner_radius=12, border_width=1,
             border_color=COLORS["border"]
         )
         card.pack(fill="x", pady=(0, 8))
@@ -548,11 +842,7 @@ class HathiTrustApp(ctk.CTk):
             return f"{h}时{m}分{s}秒"
 
     def _test_proxy(self, proxy: str, timeout: float = 5.0):
-        """
-        通过代理访问 Google 的连通性检测端点，验证代理是否真的工作。
-        使用 generate_204（响应 204 No Content），国内无代理无法访问。
-        返回 (是否成功, 描述信息)
-        """
+
         import urllib.request
         import urllib.error
         import socket
@@ -663,13 +953,18 @@ class HathiTrustApp(ctk.CTk):
     def _on_url_changed(self, *_args):
         """URL 输入框内容变化时，清除已解析状态，强制用户重新点击解析"""
         self._parsed_book_id = None
-        self.book_id_label.configure(text="未解析", text_color=COLORS["text_secondary"])
+        self.book_id_label.configure(text="", text_color=COLORS["text_secondary"])
+
+    def _on_format_changed(self, *_args):
+        """保存格式变化时的回调（PDF 模式下仍然下载 JPG 再转换，PPI 始终有效）"""
+        pass
 
     def _parse_url(self):
         user_input = self.url_entry.get().strip()
         if not user_input:
             self._parsed_book_id = None
-            self.book_id_label.configure(text="⚠ 请输入链接", text_color=COLORS["warning"])
+            self.book_id_label.configure(text="", text_color=COLORS["text_secondary"])
+            messagebox.showwarning("提示", "请先输入链接或 Book ID")
             return
         config = parse_input_to_config(user_input)
         if config and config.get("book_id"):
@@ -678,8 +973,8 @@ class HathiTrustApp(ctk.CTk):
                 text=f"✅ {config['book_id']}", text_color=COLORS["success"])
         else:
             self._parsed_book_id = None
-            self.book_id_label.configure(
-                text="❌ 无法解析", text_color=COLORS["error"])
+            self.book_id_label.configure(text="", text_color=COLORS["text_secondary"])
+            messagebox.showerror("解析失败", "无法从输入中提取 Book ID，请检查链接格式")
 
     def _clear_log(self):
         self.log_text.delete("1.0", "end")
@@ -737,6 +1032,14 @@ class HathiTrustApp(ctk.CTk):
         ppi = self.quality_var.get()
         size = f"ppi:{ppi}"
 
+        # 保存格式：pdf 模式下仍以 JPG 下载图片，最后转换为 PDF
+        save_format = self.format_var.get().lower()  # jpg / png / pdf
+        if save_format == "pdf":
+            request_fmt = "image/jpeg"
+        else:
+            fmt_map = {"jpg": "image/jpeg", "png": "image/png"}
+            request_fmt = fmt_map.get(save_format, "image/jpeg")
+
         proxy = None
         if self.proxy_enabled:
             proxy = self.proxy_entry.get().strip() or "127.0.0.1:7897"
@@ -771,6 +1074,8 @@ class HathiTrustApp(ctk.CTk):
             "interval": interval,
             "retry_count": retry_count,
             "retry_interval": retry_interval,
+            "save_format": save_format,
+            "request_fmt": request_fmt,
         }
 
     # ============================================================
@@ -833,12 +1138,13 @@ class HathiTrustApp(ctk.CTk):
         # 链接相关
         self.url_entry.delete(0, "end")
         self._parsed_book_id = None
-        self.book_id_label.configure(text="未解析", text_color=COLORS["text_secondary"])
+        self.book_id_label.configure(text="", text_color=COLORS["text_secondary"])
 
         # 下载设置
         self.start_entry.delete(0, "end")
         self.end_entry.delete(0, "end")
         self.quality_var.set("300")
+        self.format_var.set("JPG")
         self.interval_entry.delete(0, "end")
         self.interval_entry.insert(0, "3")
         self.retry_count_entry.delete(0, "end")
@@ -862,7 +1168,7 @@ class HathiTrustApp(ctk.CTk):
         )
 
     def _download_image_via_browser(self, page, url: str, filepath: str,
-                                    timeout: float = 60.0):
+                                    timeout: float = 60.0, save_format: str = "jpg"):
         """
         通过浏览器会话读取图片字节，再由 Python 写入文件。
 
@@ -904,9 +1210,13 @@ class HathiTrustApp(ctk.CTk):
 
             data = base64.b64decode(result.get("data") or "", validate=True)
             if not data:
-                return False, "浏览器返回空图片", 0
-            if data[:3] != b'\xff\xd8\xff':
+                return False, "浏览器返回空数据", 0
+
+            # 根据格式验证数据头
+            if save_format == "jpg" and data[:3] != b'\xff\xd8\xff':
                 return False, f"非 JPEG 数据 ({len(data)} 字节, {result.get('type')})", 0
+            elif save_format == "png" and data[:8] != b'\x89PNG\r\n\x1a\n':
+                return False, f"非 PNG 数据 ({len(data)} 字节, {result.get('type')})", 0
 
             with open(tmp_path, "wb") as f:
                 f.write(data)
@@ -919,6 +1229,27 @@ class HathiTrustApp(ctk.CTk):
             if os.path.exists(tmp_path):
                 with contextlib.suppress(OSError):
                     os.remove(tmp_path)
+
+    def _images_to_pdf(self, folder: str, start_seq: int, end_seq: int, output_path: str):
+        """将文件夹中的 JPG 图片按页码顺序合并为一个 PDF 文件"""
+        import img2pdf
+
+        image_files = []
+        for seq in range(start_seq, end_seq + 1):
+            img_path = os.path.join(folder, f"seq{seq:04d}.jpg")
+            if os.path.exists(img_path) and os.path.getsize(img_path) > 0:
+                image_files.append(img_path)
+
+        if not image_files:
+            raise RuntimeError("没有可转换的有效图片文件")
+
+        with open(output_path, "wb") as f:
+            f.write(img2pdf.convert(image_files))
+
+        # 转换成功后删除源图片文件
+        for img_path in image_files:
+            with contextlib.suppress(OSError):
+                os.remove(img_path)
 
     def _download_worker(self, params: dict):
         downloaded = 0
@@ -936,10 +1267,12 @@ class HathiTrustApp(ctk.CTk):
             interval = params["interval"]
             retry_interval = params["retry_interval"]
             retry_count = params["retry_count"]
+            save_format = params["save_format"]
+            request_fmt = params["request_fmt"]
             total = end_seq - start_seq + 1
 
             # 显示 URL 模板
-            template_url = build_download_url(book_id, seq=1, size=size, attachment=0)
+            template_url = build_download_url(book_id, seq=1, size=size, fmt=request_fmt, attachment=0)
             self._update_url_preview(f"模板: {template_url.replace('seq=1', 'seq=%PAGE%')}")
 
             # 以书籍 ID 命名子文件夹（替换 Windows 不允许的字符）
@@ -968,7 +1301,7 @@ class HathiTrustApp(ctk.CTk):
             self._log(f"📖 Book ID: {book_id}")
             self._log(f"📁 保存至: {book_folder}")
             self._log(f"📄 范围: {start_seq} → {end_seq} (共 {total} 页)")
-            self._log(f"🖼 质量: {size}")
+            self._log(f"🖼 格式: {save_format.upper()}  |  质量: {size}")
             self._log(f"🌐 代理: {proxy or '直连'}")
             self._log(f"⏱ 下载间隔: {interval}s  |  重试: {retry_count} 次 × {retry_interval}s")
             self._log("─" * 36)
@@ -1038,19 +1371,6 @@ class HathiTrustApp(ctk.CTk):
                 except Exception:
                     time.sleep(3)
 
-                # 再访问一张小图预热 CDN / 图片接口
-                warmup_url = build_download_url(
-                    book_id, seq=start_seq, size="200",
-                    fmt="image/jpeg", attachment=0,
-                )
-                try:
-                    page.get(warmup_url)
-                    page.wait.doc_loaded(timeout=10)
-                    time.sleep(2)
-                except Exception as ex:
-                    self._log(f"  ⚠ 浏览器预热未完全加载: {ex}")
-                    time.sleep(3)
-
                 self._log("  ✓ 浏览器会话就绪")
                 return page
 
@@ -1066,22 +1386,30 @@ class HathiTrustApp(ctk.CTk):
                     self._log("\n⏹ 用户停止")
                     break
 
-                url = build_download_url(book_id, seq, size=size, attachment=0)
-                filename = f"seq{seq:04d}.jpg"
+                url = build_download_url(book_id, seq, size=size, fmt=request_fmt, attachment=0)
+                # PDF 模式下先下载为 JPG，最后统一转换
+                file_ext = "jpg" if save_format == "pdf" else save_format
+                filename = f"seq{seq:04d}.{file_ext}"
                 filepath = os.path.join(book_folder, filename)
 
                 progress = (i + 1) / total
                 self._update_progress(progress)
                 self._update_progress_label(f"{i + 1}/{total} — {filename}")
 
-                # 检查文件是否已存在且为有效 JPEG，若是则跳过
+                # 检查文件是否已存在且有效，若是则跳过
                 if os.path.exists(filepath):
                     try:
                         existing_size = os.path.getsize(filepath)
                         if existing_size > 0:
                             with open(filepath, 'rb') as f:
-                                header = f.read(3)
-                            if header == b'\xff\xd8\xff':
+                                header = f.read(8)
+                            # 根据实际文件格式验证文件头
+                            valid = False
+                            if file_ext == "jpg" and header[:3] == b'\xff\xd8\xff':
+                                valid = True
+                            elif file_ext == "png" and header[:8] == b'\x89PNG\r\n\x1a\n':
+                                valid = True
+                            if valid:
                                 self._log(f"  ⏭ {filename} 已存在 ({existing_size // 1024} KB)，跳过")
                                 skipped += 1
                                 self._update_stats(downloaded, failed, skipped)
@@ -1111,6 +1439,7 @@ class HathiTrustApp(ctk.CTk):
                             url=url,
                             filepath=filepath,
                             timeout=max(45.0, retry_interval + 30.0),
+                            save_format=file_ext,
                         )
                     except Exception as ex:
                         last_error = f"上下文丢失: {ex}"
@@ -1141,8 +1470,8 @@ class HathiTrustApp(ctk.CTk):
                             time.sleep(retry_interval)
 
                 if not success and not self.should_stop:
-                    self._log(f"  ❌ {filename} 重试 {retry_count} 次后仍失败 ({last_error})，跳过")
-                    skipped += 1
+                    self._log(f"  ❌ {filename} 重试 {retry_count} 次后仍失败 ({last_error})")
+                    failed += 1
 
                 self._update_stats(downloaded, failed, skipped)
                 # 间隔已经隐含在等待文件出现的过程中，仅短暂喘息
@@ -1150,6 +1479,24 @@ class HathiTrustApp(ctk.CTk):
 
             if page is not None:
                 page.quit()
+
+            # PDF 模式：将下载的 JPG 图片转换为一个完整的 PDF
+            if save_format == "pdf" and not self.should_stop:
+                # 只有存在真正失败的页面时才跳过合成
+                if failed > 0:
+                    self._log(f"\n⚠ 存在 {failed} 页下载失败，不进行 PDF 合成")
+                    self._log("   图片文件已保留在文件夹中，请检查后手动处理")
+                elif downloaded > 0 or skipped > 0:
+                    self._update_progress_label("生成 PDF...")
+                    self._log("📑 正在将图片转换为 PDF...")
+                    try:
+                        merged_path = os.path.join(book_folder, f"{safe_book_id}.pdf")
+                        self._images_to_pdf(book_folder, start_seq, end_seq, merged_path)
+                        merged_size = os.path.getsize(merged_path)
+                        self._log(f"✅ 已生成: {os.path.basename(merged_path)} ({merged_size // 1024} KB)")
+                    except Exception as e:
+                        self._log(f"⚠ PDF 生成失败: {e}")
+                        self._log("   图片文件仍保留在文件夹中")
 
             elapsed = time.time() - start_time
             elapsed_str = self._format_elapsed(elapsed)

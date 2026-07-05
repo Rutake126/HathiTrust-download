@@ -2,6 +2,10 @@
 
 基于 **DrissionPage** 库开发的自动化下载工具，模拟真实浏览器行为，实现 HathiTrust 图书页面图片的自动化保存。
 
+## 软件界面
+
+![HathiTrust Downloader 软件界面](assets/hathitrust-downloader-ui.png)
+
 ## 使用须知
 
 - 本工具仅供学术研究与个人学习使用，请遵守 HathiTrust 的使用条款。
@@ -15,6 +19,14 @@
   - *注：下载后直接运行即可，无需安装 Python。*
 
 ## 📝 更新日志
+
+### 2026.07.05
+
+* **[新增]** 下载链接输入框支持右键剪切、复制、粘贴和全选。
+* **[新增]** 下载浏览器会话先比较网络时间，仅在偏差超过 30 秒时校正，不修改 Windows 系统时间。
+* **[安全]** 本地 API 增加 Host、Origin、启动会话和 CSP 防护。
+* **[安全]** 严格校验 HathiTrust URL 与 Book ID，阻止输出目录逃逸。
+* **[安全]** 网络时间改为多 NTP 节点共识，并限制单页图片最大为 50 MB。
 
 ### 2026.05.21
 
@@ -39,6 +51,11 @@
 * **[改进]** UI 调整：移除「下载链接」「下载设置」「代理」「进度日志」标题前的图标，文字左对齐，更简洁。
 * **[修复]** Book ID 含 `/` `:` 等字符时被识别为多层路径的问题，子文件夹命名统一替换为 `_`。
 * **[修复]** 暂停状态下点击「重置」会弹出"下载进行中"提示的问题，现在暂停时点重置会先停止下载再重置。
+
+### 2026.07.04
+
+* **[改进]** 前端界面由 `web/` 中的资源构成，并由 `main.py` 启动本地 Web 服务并在内嵌窗口中显示。
+* **[改进]** 原 `gui.py` 的核心功能已迁移到 `hathitrust_downloader/`，`main.py` 仅保留程序入口。
 
 ### 2026.05.12
 
@@ -80,13 +97,13 @@
 ### 环境准备
 
 ```bash
-pip install DrissionPage customtkinter
+pip install DrissionPage img2pdf pywebview
 ```
 
-### 方式一：GUI 图形界面（推荐）
+### 图形界面
 
 ```bash
-python gui.py
+python main.py
 ```
 
 操作流程：
@@ -94,14 +111,6 @@ python gui.py
 2. 粘贴 HathiTrust 链接，点击「解析」提取 Book ID
 3. 设置页码范围、下载质量、下载间隔
 4. 点击「开始下载」
-
-### 方式二：命令行交互
-
-```bash
-python main.py
-```
-
-按提示依次输入代理设置、链接、质量、页码范围即可。
 
 ## 支持的链接格式
 
@@ -115,11 +124,12 @@ https://babel.hathitrust.org/cgi/pt?id=keio.10812543530&seq=2
 ## 文件结构
 
 ```
-├── gui.py               # GUI 图形界面版本（主程序）
-├── main.py              # 命令行交互版本
-├── build_optimized.bat  # 打包脚本
-├── PACKAGING.md         # 打包说明文档
-├── README.md            # 说明文档
+├── hathitrust_downloader/ # Python 后端模块
+├── web/                  # HTML、CSS 与 JavaScript 前端资源
+├── assets/               # 图标资源
+├── main.py               # 程序兼容入口
+├── build_optimized.bat   # 打包脚本
+├── README.md             # 说明文档
 └── LICENSE
 ```
 

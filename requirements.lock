@@ -1,0 +1,10 @@
+clr_loader==0.3.1
+DrissionPage==4.1.1.4
+img2pdf==0.6.3
+lxml==6.1.1
+pillow==12.3.0
+pythonnet==3.1.0
+pywebview==6.2.1
+requests==2.34.2
+requests-file==3.0.1
+websocket-client==1.9.0

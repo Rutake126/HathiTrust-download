@@ -8,7 +8,7 @@ echo.
 
 set "VENV=.pack-venv"
 set "PY=%VENV%\Scripts\python.exe"
-set "OUT_NAME=HathiTrust-Downloader-v2.0.1"
+set "OUT_NAME=HathiTrust-Downloader-v2.1.1"
 set "OUT_EXE=dist\%OUT_NAME%.exe"
 
 if not exist "%PY%" (
@@ -16,7 +16,8 @@ if not exist "%PY%" (
     echo.
     echo Please create the packaging environment first:
     echo   C:\Users\HP\AppData\Local\Programs\Python\Python310\python.exe -m venv .pack-venv
-    echo   .pack-venv\Scripts\python.exe -m pip install --upgrade pip pyinstaller customtkinter DrissionPage img2pdf Pillow
+    echo   .pack-venv\Scripts\python.exe -m pip install --upgrade pip
+    echo   .pack-venv\Scripts\python.exe -m pip install -r requirements.lock pyinstaller==6.21.0
     echo.
     pause
     exit /b 1
@@ -36,9 +37,13 @@ if not errorlevel 1 (
 
 "%PY%" -m PyInstaller --noconfirm --clean --onefile --windowed --optimize 2 ^
     --name "%OUT_NAME%" ^
-    --add-data "%VENV%\Lib\site-packages\customtkinter;customtkinter" ^
+    --add-data "web;web" ^
+    --add-data "assets;assets" ^
     --hidden-import DrissionPage ^
     --hidden-import img2pdf ^
+    --hidden-import webview ^
+    --hidden-import pythonnet ^
+    --collect-submodules webview ^
     --exclude-module pytest ^
     --exclude-module unittest ^
     --exclude-module doctest ^
@@ -46,14 +51,13 @@ if not errorlevel 1 (
     --exclude-module numpy ^
     --exclude-module pandas ^
     --exclude-module matplotlib ^
-    --exclude-module PIL ^
     --exclude-module PyQt5 ^
     --exclude-module PyQt6 ^
     --exclude-module PySide6 ^
     --exclude-module IPython ^
     --exclude-module jupyter ^
     --exclude-module notebook ^
-    gui.py
+    main.py
 
 if errorlevel 1 (
     echo.

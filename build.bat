@@ -6,10 +6,14 @@ echo.
 
 E:\2025\venv\Scripts\pyinstaller.exe --noconfirm --onefile --windowed ^
     --name "HathiTrust-Downloader" ^
-    --add-data "E:\2025\venv\Lib\site-packages\customtkinter;customtkinter" ^
+    --add-data "web;web" ^
+    --add-data "assets;assets" ^
     --hidden-import=DrissionPage ^
-    --hidden-import=customtkinter ^
-    gui.py
+    --hidden-import=img2pdf ^
+    --hidden-import=webview ^
+    --hidden-import=pythonnet ^
+    --collect-submodules=webview ^
+    main.py
 
 echo.
 echo ========================================

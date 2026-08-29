@@ -8,4 +8,6 @@ dist/
 .idea/
 *.log
 .pack-venv/
+.venv/
 tools/
+upx_bin/

@@ -6,6 +6,7 @@ echo.
 
 E:\2025\venv\Scripts\pyinstaller.exe --noconfirm --onefile --windowed ^
     --name "HathiTrust-Downloader" ^
+    --icon "assets\app.ico" ^
     --add-data "web;web" ^
     --add-data "assets;assets" ^
     --hidden-import=DrissionPage ^

@@ -59,6 +59,47 @@ def format_elapsed(seconds: float) -> str:
     return f"{hours}时{minutes}分{secs}秒"
 
 
+class ActiveDurationTracker:
+    """Accurately tracks active downloading duration, excluding sleep/screen-off/pauses/disconnections."""
+
+    def __init__(self) -> None:
+        self.active_seconds = 0.0
+        self.last_tick = time.monotonic()
+        self._is_paused = False
+
+    def tick(self, max_increment: float = 2.0) -> None:
+        now = time.monotonic()
+        delta = now - self.last_tick
+        self.last_tick = now
+        if not self._is_paused:
+            if 0 < delta <= max_increment:
+                self.active_seconds += delta
+            elif delta > max_increment:
+                # Execution suspended (computer sleep, screen-off suspend, or clock jump)
+                self.active_seconds += max_increment
+
+    def pause(self) -> None:
+        self.tick()
+        self._is_paused = True
+
+    def resume(self) -> None:
+        self.last_tick = time.monotonic()
+        self._is_paused = False
+
+    def sleep_active(self, seconds: float, step: float = 0.2) -> None:
+        """Sleep while actively measuring duration in small increments to accurately catch sleep/screen-off."""
+        remaining = seconds
+        while remaining > 0:
+            to_sleep = min(remaining, step)
+            time.sleep(to_sleep)
+            self.tick(max_increment=step * 2.0)
+            remaining -= to_sleep
+
+    def format_elapsed(self) -> str:
+        return format_elapsed(self.active_seconds)
+
+
+
 def test_proxy(proxy: str, timeout: float = 5.0) -> tuple[bool, str]:
     proxy_url = f"http://{proxy}"
     opener = urllib.request.build_opener(
@@ -82,6 +123,75 @@ def test_proxy(proxy: str, timeout: float = 5.0) -> tuple[bool, str]:
         return False, f"超时 (>{timeout}s)"
     except Exception as exc:
         return False, f"{type(exc).__name__}: {exc}"
+
+
+def test_network_connectivity(
+    proxy: str = "",
+    proxy_type: str = "HTTP",
+    proxy_enabled: bool = False,
+    timeout: float = 6.0,
+) -> dict[str, Any]:
+    """Test connectivity to Bing (domestic/general) and Google (international/proxy)."""
+    import requests
+
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
+    proxies = None
+    if proxy_enabled and proxy.strip():
+        proxy_clean = proxy.strip()
+        scheme = "socks5" if proxy_type.upper() == "SOCKS5" else "http"
+        proxies = {
+            "http": f"{scheme}://{proxy_clean}",
+            "https": f"{scheme}://{proxy_clean}",
+        }
+
+    results: dict[str, Any] = {
+        "proxy_enabled": proxy_enabled,
+        "proxy": proxy if proxy_enabled else "",
+        "proxy_type": proxy_type,
+        "bing": {"ok": False, "elapsed_ms": 0, "message": ""},
+        "google": {"ok": False, "elapsed_ms": 0, "message": ""},
+    }
+
+    # 1. Test Bing
+    try:
+        start = time.time()
+        resp = requests.get("https://www.bing.com", headers=headers, proxies=proxies, timeout=timeout)
+        elapsed = int((time.time() - start) * 1000)
+        results["bing"] = {
+            "ok": resp.status_code < 400,
+            "elapsed_ms": elapsed,
+            "status_code": resp.status_code,
+            "message": f"连接正常 (HTTP {resp.status_code}, 耗时 {elapsed}ms)",
+        }
+    except Exception as exc:
+        results["bing"] = {
+            "ok": False,
+            "elapsed_ms": 0,
+            "message": f"连接失败 ({exc})",
+        }
+
+    # 2. Test Google
+    try:
+        start = time.time()
+        resp = requests.get("https://www.google.com/generate_204", headers=headers, proxies=proxies, timeout=timeout)
+        elapsed = int((time.time() - start) * 1000)
+        proxy_note = " [代理生效中]" if proxy_enabled and proxy else ""
+        results["google"] = {
+            "ok": resp.status_code in (200, 204),
+            "elapsed_ms": elapsed,
+            "status_code": resp.status_code,
+            "message": f"连接正常 (HTTP {resp.status_code}, 耗时 {elapsed}ms{proxy_note})",
+        }
+    except Exception as exc:
+        advice = " [请检查代理软件端口及节点是否可用]" if proxy_enabled and proxy else " [直连网络受阻，请在设置中开启网络代理]"
+        results["google"] = {
+            "ok": False,
+            "elapsed_ms": 0,
+            "message": f"连接失败 ({exc}){advice}",
+        }
+
+    return results
+
 
 
 def download_image_via_browser(
@@ -297,3 +407,35 @@ def check_and_correct_browser_time(
     page.run_cdp("Page.addScriptToEvaluateOnNewDocument", source=script)
     page.run_js(script)
     return "corrected", skew, source
+
+
+def cleanup_lingering_browser(user_data_dir: str | os.PathLike[str] | None = None) -> None:
+    """Terminate lingering browser processes that belong to our app's user-data-dir."""
+    if not user_data_dir:
+        from .config import BROWSER_PROFILE_DIR
+        user_data_dir = BROWSER_PROFILE_DIR
+    target_str = os.path.normpath(str(user_data_dir)).lower()
+
+    try:
+        import psutil
+        for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+            try:
+                name = (proc.info.get("name") or "").lower()
+                if "chrome" in name or "edge" in name or "chromium" in name:
+                    cmdline = " ".join(proc.info.get("cmdline") or []).lower()
+                    if target_str in cmdline:
+                        proc.kill()
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                continue
+    except Exception:
+        pass
+
+
+def close_browser_page(page: Any) -> None:
+    """Gracefully close DrissionPage or terminate its process if disconnected."""
+    if page is not None:
+        with contextlib.suppress(Exception):
+            if hasattr(page, "quit"):
+                page.quit()
+    cleanup_lingering_browser()
+

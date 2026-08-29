@@ -12,24 +12,56 @@ from .config import APP_LOGGER, MANIFEST_NAME, now_text
 from .errors import ManifestAppError
 from .parser import validate_save_dir
 
+import time
+
 def write_manifest(manifest_path: str, data: dict[str, Any]) -> None:
     path = Path(manifest_path)
     data.setdefault("schema_version", 1)
     data.setdefault("task_id", uuid4().hex)
     data["updated_at"] = str(data.get("updated_at") or now_text())
+    encoded = json.dumps(data, ensure_ascii=False, indent=2)
     tmp_path = path.with_suffix(path.suffix + ".tmp")
-    tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp_path, path)
+
+    for attempt in range(5):
+        try:
+            tmp_path.write_text(encoded, encoding="utf-8")
+            os.replace(tmp_path, path)
+            return
+        except (PermissionError, OSError) as exc:
+            time.sleep(0.06 * (attempt + 1))
+            if attempt == 4:
+                try:
+                    path.write_text(encoded, encoding="utf-8")
+                    with contextlib.suppress(Exception):
+                        if tmp_path.exists():
+                            tmp_path.unlink()
+                    return
+                except Exception as final_exc:
+                    APP_LOGGER.warning("write_manifest_failed path=%s error=%s", path, final_exc)
+                    return
 
 
 def read_manifest(manifest_path: str) -> dict[str, Any]:
     path = Path(manifest_path)
     if not path.exists():
         raise FileNotFoundError(f"未找到下载记录: {path}")
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"下载记录文件损坏: {path}") from exc
+    
+    data = None
+    for attempt in range(5):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            break
+        except (PermissionError, OSError, json.JSONDecodeError):
+            time.sleep(0.06 * (attempt + 1))
+
+    if data is None:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"下载记录文件损坏: {path}") from exc
+        except Exception as exc:
+            raise ManifestAppError(f"无法读取下载记录: {exc}") from exc
+
     if not isinstance(data, dict):
         raise ManifestAppError("下载记录格式错误")
     return normalize_manifest(data)

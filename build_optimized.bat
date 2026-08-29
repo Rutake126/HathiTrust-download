@@ -8,16 +8,17 @@ echo.
 
 set "VENV=.pack-venv"
 set "PY=%VENV%\Scripts\python.exe"
-set "OUT_NAME=HathiTrust-Downloader-v2.1.1"
+set "OUT_NAME=HathiTrust-Downloader-v3.0"
 set "OUT_EXE=dist\%OUT_NAME%.exe"
+set "UPX_DIR=upx_bin\upx-4.2.4-win64"
 
 if not exist "%PY%" (
     echo [ERROR] Cannot find %PY%
     echo.
     echo Please create the packaging environment first:
-    echo   C:\Users\HP\AppData\Local\Programs\Python\Python310\python.exe -m venv .pack-venv
+    echo   python -m venv .pack-venv
     echo   .pack-venv\Scripts\python.exe -m pip install --upgrade pip
-    echo   .pack-venv\Scripts\python.exe -m pip install -r requirements.lock pyinstaller==6.21.0
+    echo   .pack-venv\Scripts\python.exe -m pip install -r requirements.lock pyinstaller
     echo.
     pause
     exit /b 1
@@ -35,8 +36,15 @@ if not errorlevel 1 (
     exit /b 1
 )
 
+set "UPX_FLAG="
+if exist "%UPX_DIR%\upx.exe" (
+    set "UPX_FLAG=--upx-dir %UPX_DIR%"
+)
+
 "%PY%" -m PyInstaller --noconfirm --clean --onefile --windowed --optimize 2 ^
+    %UPX_FLAG% ^
     --name "%OUT_NAME%" ^
+    --icon "assets\app.ico" ^
     --add-data "web;web" ^
     --add-data "assets;assets" ^
     --hidden-import DrissionPage ^
@@ -57,6 +65,16 @@ if not errorlevel 1 (
     --exclude-module IPython ^
     --exclude-module jupyter ^
     --exclude-module notebook ^
+    --exclude-module pikepdf ^
+    --exclude-module PIL._avif ^
+    --exclude-module PIL._imagingtk ^
+    --exclude-module tkinter ^
+    --exclude-module _tkinter ^
+    --exclude-module sqlite3 ^
+    --exclude-module _sqlite3 ^
+    --exclude-module lxml.objectify ^
+    --exclude-module lxml.html.diff ^
+    --exclude-module multiprocessing ^
     main.py
 
 if errorlevel 1 (

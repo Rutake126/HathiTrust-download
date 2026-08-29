@@ -13,7 +13,10 @@ from typing import Any
 from uuid import uuid4
 
 from .browser import (
+    ActiveDurationTracker,
     check_and_correct_browser_time,
+    cleanup_lingering_browser,
+    close_browser_page,
     download_image_via_browser,
     find_browser,
     find_free_port,
@@ -437,6 +440,8 @@ class DownloadManager:
             elif proxy:
                 self.log(f"代理可用: {proxy}")
 
+            cleanup_lingering_browser(BROWSER_PROFILE_DIR)
+
             def ensure_browser_page():
                 nonlocal page
                 if page is not None:
@@ -444,9 +449,11 @@ class DownloadManager:
                         page.url
                         return page
                     except Exception:
-                        with contextlib.suppress(Exception):
-                            page.quit()
+                        close_browser_page(page)
                         page = None
+
+                cleanup_lingering_browser(BROWSER_PROFILE_DIR)
+                time.sleep(0.2)
 
                 from DrissionPage import ChromiumOptions, ChromiumPage
 
@@ -490,7 +497,9 @@ class DownloadManager:
                 self.log("浏览器会话就绪")
                 return page
 
+            tracker = ActiveDurationTracker()
             page = ensure_browser_page()
+            tracker.resume()
             self.set_status("下载中")
 
             for index, seq in enumerate(target_seqs, start=1):
@@ -502,14 +511,16 @@ class DownloadManager:
                         self.log("用户停止")
                         return
                     if not paused:
+                        tracker.resume()
                         break
+                    tracker.pause()
                     time.sleep(0.3)
 
                 file_ext = "jpg" if save_format == "pdf" else save_format
                 filename = f"seq{seq:04d}.{file_ext}"
                 filepath = os.path.join(book_folder, filename)
                 url = build_download_url(book_id, seq, params["size"], request_fmt, 0)
-                self.set_progress(index / total)
+                self.set_progress(min(0.99, max(0.0, (index - 1) / total)))
                 self.set_status(f"{index}/{total} {filename}")
 
                 if self._valid_existing_file(filepath, file_ext):
@@ -526,7 +537,9 @@ class DownloadManager:
                     }
                     manifest["updated_at"] = now_text()
                     write_manifest(manifest_path, manifest)
+                    self.set_progress(min(0.99, index / total))
                     self.log(f"跳过 {filename}，已存在 ({existing_size // 1024} KB)")
+                    tracker.tick(max_increment=1.0)
                     continue
 
                 success = False
@@ -542,6 +555,7 @@ class DownloadManager:
 
                     try:
                         page = ensure_browser_page()
+                        tracker.resume()
                         ok, msg, size_bytes = download_image_via_browser(
                             page,
                             url,
@@ -549,11 +563,11 @@ class DownloadManager:
                             timeout=max(45.0, params["retry_interval"] + 30.0),
                             save_format=file_ext,
                         )
+                        tracker.tick(max_increment=5.0)
                     except Exception as exc:
+                        tracker.pause()
                         ok, msg, size_bytes = False, f"上下文丢失: {exc}", 0
-                        with contextlib.suppress(Exception):
-                            if page is not None:
-                                page.quit()
+                        close_browser_page(page)
                         page = None
 
                     if ok:
@@ -568,6 +582,7 @@ class DownloadManager:
                         }
                         manifest["updated_at"] = now_text()
                         write_manifest(manifest_path, manifest)
+                        self.set_progress(min(0.99, index / total))
                         self.log(f"完成 {filename} ({size_bytes // 1024} KB)")
                         success = True
                         break
@@ -584,7 +599,7 @@ class DownloadManager:
                         last_error = "浏览器验证后需要重试"
                     if attempt < params["retry_count"]:
                         self.log(f"{filename} 第 {attempt + 1} 次失败: {last_error}，稍后重试")
-                        time.sleep(params["retry_interval"])
+                        tracker.sleep_active(params["retry_interval"])
 
                 if not success:
                     if not retry_failed_only:
@@ -597,20 +612,23 @@ class DownloadManager:
                     }
                     manifest["updated_at"] = now_text()
                     write_manifest(manifest_path, manifest)
+                    self.set_progress(min(0.99, index / total))
                     self.log(f"{filename} 重试后仍失败: {last_error}")
 
                 self._set_counts(downloaded, failed, skipped)
-                time.sleep(params["interval"])
+                tracker.sleep_active(params["interval"])
 
             if save_format == "pdf" and merge_pdf:
                 remaining_failed = len(failed_pages_from_manifest(manifest))
                 if remaining_failed > 0:
                     self.log(f"存在 {remaining_failed} 页失败，不进行 PDF 合成")
                 elif downloaded > 0 or skipped > 0:
+                    self.set_progress(0.99)
                     self.set_status("生成 PDF")
                     merged_path = os.path.join(book_folder, f"{safe_book_id}.pdf")
                     try:
                         images_to_pdf(book_folder, start_seq, end_seq, merged_path)
+                        tracker.tick(max_increment=10.0)
                     except Exception:
                         manifest["status"] = "pdf_failed"
                         manifest["updated_at"] = now_text()
@@ -618,7 +636,7 @@ class DownloadManager:
                         raise
                     self.log(f"已生成 PDF: {os.path.basename(merged_path)} ({os.path.getsize(merged_path) // 1024} KB)")
 
-            elapsed = format_elapsed(time.time() - start_time)
+            elapsed = tracker.format_elapsed()
             manifest["status"] = "completed"
             manifest["elapsed"] = elapsed
             manifest["summary"] = {"downloaded": downloaded, "failed": failed, "skipped": skipped}
@@ -648,8 +666,10 @@ class DownloadManager:
             self.log(f"错误: {exc}", level="error")
         finally:
             if page is not None:
-                with contextlib.suppress(Exception):
-                    page.quit()
+                close_browser_page(page)
+                page = None
+            else:
+                cleanup_lingering_browser(BROWSER_PROFILE_DIR)
             with self.lock:
                 stopped = self.state.should_stop and self.state.status not in {"出错了", "下载完成"}
                 self.state.is_downloading = False

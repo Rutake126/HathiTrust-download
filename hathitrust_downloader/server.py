@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from .browser import find_browser
+from .browser import find_browser, test_network_connectivity
 from .clipboard import get_clipboard_text, set_clipboard_text
 from .config import (
     API_TOKEN,
@@ -30,6 +30,40 @@ from .settings import load_settings, manifest_summary, save_settings
 
 WEBVIEW_WINDOW: Any = None
 MANAGER = DownloadManager()
+
+
+def is_window_maximized(window: Any) -> bool:
+    if not window:
+        return False
+    try:
+        import webview.platforms.winforms as wf
+        import System.Windows.Forms as WinForms
+        inst = wf.BrowserView.instances.get(window.uid)
+        if inst:
+            return inst.WindowState == WinForms.FormWindowState.Maximized
+    except Exception:
+        pass
+    return getattr(window, "_is_maximized", False)
+
+
+def toggle_window_maximize(window: Any) -> None:
+    if not window:
+        return
+    if is_window_maximized(window):
+        window.restore()
+        setattr(window, "_is_maximized", False)
+        try:
+            window.evaluate_js("if (window.updateMaximizeButton) window.updateMaximizeButton(false);")
+        except Exception:
+            pass
+    else:
+        window.maximize()
+        setattr(window, "_is_maximized", True)
+        try:
+            window.evaluate_js("if (window.updateMaximizeButton) window.updateMaximizeButton(true);")
+        except Exception:
+            pass
+
 
 class AppHandler(BaseHTTPRequestHandler):
     server_version = "HathiTrustDownloader/2.1"
@@ -151,7 +185,43 @@ class AppHandler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/settings":
                 settings = save_settings(payload)
+                if "default_save_dir" in settings and not MANAGER.state.is_downloading:
+                    MANAGER.state.save_dir = settings["default_save_dir"]
                 self._send_json({"ok": True, "settings": settings})
+                return
+            if parsed.path == "/api/test-network":
+                proxy_enabled = bool(payload.get("proxy_enabled", False))
+                proxy = str(payload.get("proxy", "")).strip()
+                proxy_type = str(payload.get("proxy_type", "HTTP")).strip()
+
+                MANAGER.log("─" * 40)
+                MANAGER.log("【网络测试】开始检测网络连通性...")
+                if proxy_enabled and proxy:
+                    MANAGER.log(f"当前模式: 启用代理 ({proxy_type}://{proxy})")
+                else:
+                    MANAGER.log("当前模式: 直连 (未启用代理)")
+
+                result = test_network_connectivity(
+                    proxy=proxy,
+                    proxy_type=proxy_type,
+                    proxy_enabled=proxy_enabled,
+                )
+
+                bing = result.get("bing", {})
+                if bing.get("ok"):
+                    MANAGER.log(f"Bing 连通测试 (通用/国内): {bing.get('message')}")
+                else:
+                    MANAGER.log(f"Bing 连通测试 (通用/国内): {bing.get('message')}", level="warning")
+
+                google = result.get("google", {})
+                if google.get("ok"):
+                    MANAGER.log(f"Google 连通测试 (国际/代理): {google.get('message')}")
+                else:
+                    MANAGER.log(f"Google 连通测试 (国际/代理): {google.get('message')}", level="error")
+
+                MANAGER.log("【网络测试】检测完成")
+                MANAGER.log("─" * 40)
+                self._send_json({"ok": True, "result": result, "state": MANAGER.snapshot()})
                 return
             if parsed.path == "/api/clipboard":
                 set_clipboard_text(str(payload.get("text") or ""))
@@ -162,9 +232,30 @@ class AppHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "path": folder})
                 return
             if parsed.path == "/api/manifest-summary":
-                book_id = str(payload.get("book_id") or MANAGER.snapshot().get("parsed_book_id") or "")
-                save_dir = str(payload.get("save_dir") or MANAGER.snapshot().get("save_dir") or load_settings()["default_save_dir"])
-                self._send_json({"ok": True, "summary": manifest_summary(book_id, save_dir)})
+                book_id = str(payload.get("book_id", "")).strip()
+                save_dir = str(payload.get("save_dir") or load_settings()["default_save_dir"]).strip()
+                if not book_id:
+                    self._send_json({"ok": True, "summary": {"exists": False, "failed_pages": [], "failed_count": 0, "message": "暂无失败页"}})
+                    return
+                try:
+                    summary = manifest_summary(book_id, save_dir)
+                    self._send_json({"ok": True, "summary": summary})
+                except Exception:
+                    self._send_json({"ok": True, "summary": {"exists": False, "failed_pages": [], "failed_count": 0, "message": "暂无失败页"}})
+                return
+            if parsed.path == "/api/window/minimize":
+                if WEBVIEW_WINDOW:
+                    WEBVIEW_WINDOW.minimize()
+                self._send_json({"ok": True})
+                return
+            if parsed.path == "/api/window/maximize":
+                toggle_window_maximize(WEBVIEW_WINDOW)
+                self._send_json({"ok": True})
+                return
+            if parsed.path == "/api/window/close":
+                if WEBVIEW_WINDOW:
+                    WEBVIEW_WINDOW.destroy()
+                self._send_json({"ok": True})
                 return
         except Exception as exc:
             self._send_error(exc, state=MANAGER.snapshot())
@@ -238,11 +329,19 @@ class AppHandler(BaseHTTPRequestHandler):
         if not path.exists():
             self.send_error(404, f"Missing {path.name}")
             return
-        html = path.read_text(encoding="utf-8").replace("__APP_TOKEN_VALUE__", API_TOKEN)
+        now_ts = int(time.time())
+        html = (
+            path.read_text(encoding="utf-8")
+            .replace("__APP_TOKEN_VALUE__", API_TOKEN)
+            .replace("/web/app.css", f"/web/app.css?v={now_ts}")
+            .replace("/web/app.js", f"/web/app.js?v={now_ts}")
+        )
         body = html.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Expires", "0")
         self.send_header(
             "Content-Security-Policy",
             "default-src 'self'; script-src 'self' 'unsafe-inline'; "
@@ -261,7 +360,9 @@ class AppHandler(BaseHTTPRequestHandler):
         body = path.read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", content_type)
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Expires", "0")
         self._send_security_headers()
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
